@@ -4,6 +4,7 @@ import com.example.expense.dto.CreateExpenseReportRequest;
 import com.example.expense.dto.ExpenseItemRequest;
 import com.example.expense.dto.ExpenseItemResponse;
 import com.example.expense.dto.ExpenseReportResponse;
+import com.example.expense.dto.ExpenseViolationResponse;
 import com.example.expense.dto.ReportHistoryResponse;
 import com.example.expense.dto.UpdateExpenseReportRequest;
 import com.example.expense.dto.WorkflowActionRequest;
@@ -13,6 +14,7 @@ import com.example.expense.entity.ExpenseReport;
 import com.example.expense.entity.ExpenseStatus;
 import com.example.expense.entity.HistoryAction;
 import com.example.expense.exception.BusinessRuleViolationException;
+import com.example.expense.exception.ExpensePolicyViolationException;
 import com.example.expense.exception.ForbiddenActionException;
 import com.example.expense.exception.InvalidStateTransitionException;
 import com.example.expense.exception.ResourceNotFoundException;
@@ -94,7 +96,8 @@ public class ExpenseReportService {
     public ExpenseItemResponse addItem(UUID reportId, ExpenseItemRequest request) {
         ExpenseReport report = getReport(reportId);
         requireEditable(report, "add items to");
-        expensePolicy.validateItem(request.category(), request.amount());
+        throwIfPolicyViolations(expensePolicy.evaluateItem(
+                request.category(), request.amount(), request.receiptReference(), null));
         ExpenseItem item = new ExpenseItem(
                 request.category(),
                 request.description(),
@@ -111,7 +114,8 @@ public class ExpenseReportService {
     public ExpenseItemResponse updateItem(UUID reportId, UUID itemId, ExpenseItemRequest request) {
         ExpenseReport report = getReport(reportId);
         requireEditable(report, "update items on");
-        expensePolicy.validateItem(request.category(), request.amount());
+        throwIfPolicyViolations(expensePolicy.evaluateItem(
+                request.category(), request.amount(), request.receiptReference(), itemId));
         ExpenseItem item = getItem(report, itemId);
         item.setCategory(request.category());
         item.setDescription(request.description());
@@ -139,13 +143,7 @@ public class ExpenseReportService {
         if (!report.getEmployeeId().equals(request.actorId())) {
             throw new ForbiddenActionException("Only the report owner can submit it");
         }
-        if (report.getItems().isEmpty()) {
-            throw new BusinessRuleViolationException(
-                    "An expense report must contain at least one item before submission");
-        }
-        for (ExpenseItem item : report.getItems()) {
-            expensePolicy.validateItem(item.getCategory(), item.getAmount());
-        }
+        throwIfPolicyViolations(expensePolicy.evaluateReport(report));
         ExpenseStatus previous = report.getStatus();
         report.setStatus(ExpenseStatus.SUBMITTED);
         report.setSubmittedAt(Instant.now());
@@ -229,6 +227,12 @@ public class ExpenseReportService {
                 .filter(item -> item.getId().equals(itemId))
                 .findFirst()
                 .orElseThrow(() -> new ResourceNotFoundException("Expense item", itemId));
+    }
+
+    private void throwIfPolicyViolations(List<ExpenseViolationResponse> violations) {
+        if (!violations.isEmpty()) {
+            throw new ExpensePolicyViolationException(violations);
+        }
     }
 
     private void requireEditable(ExpenseReport report, String action) {

@@ -1,5 +1,9 @@
 package com.example.expense;
 
+import com.example.expense.entity.ExpenseCategory;
+import com.example.expense.entity.ExpenseItem;
+import com.example.expense.entity.ExpenseReport;
+import com.example.expense.repository.ExpenseReportRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -9,10 +13,17 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.support.TransactionTemplate;
 
+import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.everyItem;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -31,6 +42,12 @@ class ExpenseServiceIntegrationTest {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private ExpenseReportRepository expenseReportRepository;
+
+    @Autowired
+    private TransactionTemplate transactionTemplate;
 
     private String createEmployee(String codePrefix) throws Exception {
         int n = SEQUENCE.incrementAndGet();
@@ -84,6 +101,17 @@ class ExpenseServiceIntegrationTest {
         return objectMapper.readTree(result.getResponse().getContentAsString());
     }
 
+    private void addItemsBypassingPolicy(String reportId, ExpenseItem... items) {
+        transactionTemplate.executeWithoutResult(status -> {
+            ExpenseReport report = expenseReportRepository.findById(UUID.fromString(reportId))
+                    .orElseThrow();
+            for (ExpenseItem item : items) {
+                report.addItem(item);
+            }
+            expenseReportRepository.saveAndFlush(report);
+        });
+    }
+
     private String actionBody(String actorId, String comment) {
         if (comment == null) {
             return """
@@ -127,7 +155,8 @@ class ExpenseServiceIntegrationTest {
         mockMvc.perform(put("/api/expense-reports/{id}", reportId)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"title\": \"Edited after submit\"}"))
-                .andExpect(status().isConflict());
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.violations").isEmpty());
         mockMvc.perform(post("/api/expense-reports/{id}/items", reportId)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -144,7 +173,8 @@ class ExpenseServiceIntegrationTest {
         mockMvc.perform(post("/api/expense-reports/{id}/approve", reportId)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(actionBody(owner, "self approval")))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.violations").isEmpty());
 
         mockMvc.perform(post("/api/expense-reports/{id}/approve", reportId)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -191,7 +221,8 @@ class ExpenseServiceIntegrationTest {
                                   "email": "new-%d@example.com"
                                 }
                                 """.formatted(employee.get("employeeCode").asText(), SEQUENCE.incrementAndGet())))
-                .andExpect(status().isConflict());
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.violations").isEmpty());
 
         mockMvc.perform(post("/api/employees")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -216,14 +247,16 @@ class ExpenseServiceIntegrationTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.fieldErrors.employeeCode").exists())
                 .andExpect(jsonPath("$.fieldErrors.fullName").exists())
-                .andExpect(jsonPath("$.fieldErrors.email").exists());
+                .andExpect(jsonPath("$.fieldErrors.email").exists())
+                .andExpect(jsonPath("$.violations").isEmpty());
 
         mockMvc.perform(post("/api/expense-reports")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"employeeId": "%s", "title": "Unknown employee"}
                                 """.formatted(UUID.randomUUID())))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.violations").isEmpty());
 
         String reportId = createReport(owner, "Validation report");
         mockMvc.perform(post("/api/expense-reports/{id}/items", reportId)
@@ -238,10 +271,12 @@ class ExpenseServiceIntegrationTest {
                                 """))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.fieldErrors.description").exists())
-                .andExpect(jsonPath("$.fieldErrors.amount").exists());
+                .andExpect(jsonPath("$.fieldErrors.amount").exists())
+                .andExpect(jsonPath("$.violations").isEmpty());
 
         mockMvc.perform(get("/api/expense-reports/{id}", UUID.randomUUID()))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.violations").isEmpty());
     }
 
     @Test
@@ -260,13 +295,60 @@ class ExpenseServiceIntegrationTest {
                                   "expenseDate": "2026-12-15"
                                 }
                                 """))
-                .andExpect(status().isUnprocessableEntity());
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.status").value(422))
+                .andExpect(jsonPath("$.error").value("Unprocessable Entity"))
+                .andExpect(jsonPath("$.message", containsString("120.00")))
+                .andExpect(jsonPath("$.fieldErrors").isEmpty())
+                .andExpect(jsonPath("$.violations.length()").value(1))
+                .andExpect(jsonPath("$.violations[0].code").value("PER_ITEM_LIMIT_EXCEEDED"))
+                .andExpect(jsonPath("$.violations[0].message", containsString("MEALS")))
+                .andExpect(jsonPath("$.violations[0].itemId").doesNotExist())
+                .andExpect(jsonPath("$.violations[0].category").value("MEALS"))
+                .andExpect(jsonPath("$.violations[0].field").value("amount"))
+                .andExpect(jsonPath("$.violations[0].actualValue").value(120.00))
+                .andExpect(jsonPath("$.violations[0].limitValue").value(100.00))
+                .andExpect(jsonPath("$.timestamp").exists());
 
         // Cannot submit an empty report.
         mockMvc.perform(post("/api/expense-reports/{id}/submit", reportId)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(actionBody(owner, null)))
-                .andExpect(status().isUnprocessableEntity());
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.violations.length()").value(1))
+                .andExpect(jsonPath("$.violations[0].code").value("EMPTY_REPORT"))
+                .andExpect(jsonPath("$.violations[0].field").value("items"));
+    }
+
+    @Test
+    void submitAggregatesAllPolicyViolationsInOneResponse() throws Exception {
+        String owner = createEmployee("MULT");
+        String reportId = createReport(owner, "Aggregated violations");
+        addItemsBypassingPolicy(reportId,
+                new ExpenseItem(ExpenseCategory.MEALS, "Expensive dinner", new BigDecimal("120.00"),
+                        LocalDate.of(2026, 12, 15), "RCPT-1"),
+                new ExpenseItem(ExpenseCategory.TRANSPORT, "Airport transfer", new BigDecimal("350.00"),
+                        LocalDate.of(2026, 12, 15), "RCPT-2"));
+
+        mockMvc.perform(post("/api/expense-reports/{id}/submit", reportId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(actionBody(owner, null)))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.status").value(422))
+                .andExpect(jsonPath("$.error").value("Unprocessable Entity"))
+                .andExpect(jsonPath("$.message").isNotEmpty())
+                .andExpect(jsonPath("$.fieldErrors").isEmpty())
+                .andExpect(jsonPath("$.violations.length()").value(2))
+                .andExpect(jsonPath("$.violations[*].code",
+                        containsInAnyOrder("PER_ITEM_LIMIT_EXCEEDED", "PER_ITEM_LIMIT_EXCEEDED")))
+                .andExpect(jsonPath("$.violations[*].category",
+                        containsInAnyOrder("MEALS", "TRANSPORT")))
+                .andExpect(jsonPath("$.violations[*].itemId", everyItem(notNullValue())))
+                .andExpect(jsonPath("$.timestamp").exists());
+
+        mockMvc.perform(get("/api/expense-reports/{id}", reportId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("DRAFT"));
     }
 
     @Test
@@ -284,7 +366,8 @@ class ExpenseServiceIntegrationTest {
         mockMvc.perform(post("/api/expense-reports/{id}/reject", reportId)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(actionBody(approver, "   ")))
-                .andExpect(status().isUnprocessableEntity());
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.violations").isEmpty());
 
         mockMvc.perform(post("/api/expense-reports/{id}/reject", reportId)
                         .contentType(MediaType.APPLICATION_JSON)
