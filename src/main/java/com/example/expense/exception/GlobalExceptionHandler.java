@@ -1,10 +1,13 @@
 package com.example.expense.exception;
 
+import jakarta.validation.ConstraintViolation;
+import jakarta.validation.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
@@ -22,7 +25,7 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler({DuplicateEmployeeException.class, InvalidStateTransitionException.class,
-            DataIntegrityViolationException.class})
+            DataIntegrityViolationException.class, IdempotencyConflictException.class})
     public ResponseEntity<ErrorResponse> handleConflict(Exception ex) {
         String message = ex instanceof DataIntegrityViolationException
                 ? "Request conflicts with existing data"
@@ -57,5 +60,22 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ErrorResponse> handleBadRequest(Exception ex) {
         return ResponseEntity.badRequest()
                 .body(ErrorResponse.of(400, "Bad Request", "Malformed request"));
+    }
+
+    @ExceptionHandler(MissingRequestHeaderException.class)
+    public ResponseEntity<ErrorResponse> handleMissingHeader(MissingRequestHeaderException ex) {
+        return ResponseEntity.badRequest()
+                .body(ErrorResponse.of(400, "Bad Request",
+                        "Missing required header: " + ex.getHeaderName()));
+    }
+
+    @ExceptionHandler(ConstraintViolationException.class)
+    public ResponseEntity<ErrorResponse> handleConstraintViolation(ConstraintViolationException ex) {
+        Map<String, String> fieldErrors = new LinkedHashMap<>();
+        for (ConstraintViolation<?> violation : ex.getConstraintViolations()) {
+            fieldErrors.putIfAbsent(violation.getPropertyPath().toString(), violation.getMessage());
+        }
+        return ResponseEntity.badRequest()
+                .body(ErrorResponse.of(400, "Bad Request", "Validation failed", fieldErrors));
     }
 }
