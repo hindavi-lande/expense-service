@@ -14,7 +14,9 @@ public record ReportHistoryResponse(
         ExpenseStatus toStatus,
         UUID actorId,
         String comment,
-        Instant occurredAt
+        Instant occurredAt,
+        Integer stageOrder,
+        UUID onBehalfOf
 ) {
     public static ReportHistoryResponse from(ReportHistory history) {
         return new ReportHistoryResponse(
@@ -24,7 +26,9 @@ public record ReportHistoryResponse(
                 history.getToStatus(),
                 history.getActorId(),
                 history.getComment(),
-                history.getOccurredAt()
+                history.getOccurredAt(),
+                history.getStageOrder(),
+                history.getOnBehalfOf()
         );
     }
 }

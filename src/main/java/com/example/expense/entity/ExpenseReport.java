@@ -17,7 +17,9 @@ import jakarta.persistence.Version;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 @Entity
@@ -47,6 +49,10 @@ public class ExpenseReport {
     @OneToMany(mappedBy = "report", cascade = CascadeType.ALL, orphanRemoval = true)
     @OrderBy("occurredAt ASC")
     private List<ReportHistory> history = new ArrayList<>();
+
+    @OneToMany(mappedBy = "report", cascade = CascadeType.ALL, orphanRemoval = true)
+    @OrderBy("stageOrder ASC")
+    private List<ExpenseApprovalStage> approvalStages = new ArrayList<>();
 
     private Instant submittedAt;
 
@@ -100,7 +106,28 @@ public class ExpenseReport {
 
     public void addHistory(HistoryAction action, ExpenseStatus fromStatus, ExpenseStatus toStatus,
                            UUID actorId, String comment) {
-        history.add(new ReportHistory(this, action, fromStatus, toStatus, actorId, comment));
+        addHistory(action, fromStatus, toStatus, actorId, comment, null, null);
+    }
+
+    public void addHistory(HistoryAction action, ExpenseStatus fromStatus, ExpenseStatus toStatus,
+                           UUID actorId, String comment, Integer stageOrder, UUID onBehalfOf) {
+        history.add(new ReportHistory(this, action, fromStatus, toStatus, actorId, comment, stageOrder, onBehalfOf));
+    }
+
+    public ExpenseApprovalStage addApprovalStage(int stageOrder, UUID assignedApproverId) {
+        ExpenseApprovalStage stage = new ExpenseApprovalStage(this, stageOrder, assignedApproverId);
+        approvalStages.add(stage);
+        return stage;
+    }
+
+    public void clearApprovalStages() {
+        approvalStages.clear();
+    }
+
+    public Optional<ExpenseApprovalStage> findCurrentPendingStage() {
+        return approvalStages.stream()
+                .filter(stage -> stage.getStatus() == ApprovalStageStatus.PENDING)
+                .min(Comparator.comparingInt(ExpenseApprovalStage::getStageOrder));
     }
 
     public boolean isEditable() {
@@ -137,6 +164,10 @@ public class ExpenseReport {
 
     public List<ReportHistory> getHistory() {
         return history;
+    }
+
+    public List<ExpenseApprovalStage> getApprovalStages() {
+        return approvalStages;
     }
 
     public Instant getSubmittedAt() {

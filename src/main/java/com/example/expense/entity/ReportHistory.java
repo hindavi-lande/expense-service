@@ -42,6 +42,10 @@ public class ReportHistory {
     @Column(nullable = false)
     private UUID actorId;
 
+    private Integer stageOrder;
+
+    private UUID onBehalfOf;
+
     @Column(length = 500)
     private String comment;
 
@@ -53,11 +57,19 @@ public class ReportHistory {
 
     public ReportHistory(ExpenseReport report, HistoryAction action, ExpenseStatus fromStatus,
                          ExpenseStatus toStatus, UUID actorId, String comment) {
+        this(report, action, fromStatus, toStatus, actorId, comment, null, null);
+    }
+
+    public ReportHistory(ExpenseReport report, HistoryAction action, ExpenseStatus fromStatus,
+                         ExpenseStatus toStatus, UUID actorId, String comment,
+                         Integer stageOrder, UUID onBehalfOf) {
         this.report = report;
         this.action = action;
         this.fromStatus = fromStatus;
         this.toStatus = toStatus;
         this.actorId = actorId;
+        this.stageOrder = stageOrder;
+        this.onBehalfOf = onBehalfOf;
         this.comment = comment;
         this.occurredAt = Instant.now();
     }
@@ -84,6 +96,14 @@ public class ReportHistory {
 
     public UUID getActorId() {
         return actorId;
+    }
+
+    public Integer getStageOrder() {
+        return stageOrder;
+    }
+
+    public UUID getOnBehalfOf() {
+        return onBehalfOf;
     }
 
     public String getComment() {
