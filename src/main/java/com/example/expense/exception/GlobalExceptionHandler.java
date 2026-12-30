@@ -37,6 +37,12 @@ public class GlobalExceptionHandler {
                 .body(ErrorResponse.of(403, "Forbidden", ex.getMessage()));
     }
 
+    @ExceptionHandler(ExpensePolicyViolationException.class)
+    public ResponseEntity<ErrorResponse> handlePolicyViolation(ExpensePolicyViolationException ex) {
+        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY)
+                .body(ErrorResponse.ofViolations(422, "Unprocessable Entity", ex.getMessage(), ex.getViolations()));
+    }
+
     @ExceptionHandler(BusinessRuleViolationException.class)
     public ResponseEntity<ErrorResponse> handleBusinessRule(BusinessRuleViolationException ex) {
         return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY)
