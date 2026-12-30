@@ -352,4 +352,249 @@ class ExpenseServiceIntegrationTest {
                 .andExpect(jsonPath("$.length()").value(1))
                 .andExpect(jsonPath("$[0].id").value(submittedId));
     }
+
+    @Test
+    void multiStageApprovalAdvancesOneStagePerAction() throws Exception {
+        String owner = createEmployee("MSO");
+        String firstApprover = createEmployee("MSA");
+        String secondApprover = createEmployee("MSB");
+        String outsider = createEmployee("MSX");
+        String finance = createEmployee("MSF");
+        String reportId = createReport(owner, "Two stage report");
+        addItem(reportId, "MEALS", "Client lunch", "40.00");
+
+        mockMvc.perform(post("/api/expense-reports/{id}/submit", reportId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "actorId": "%s",
+                                  "comment": "Submitting",
+                                  "approverIds": ["%s", "%s"]
+                                }
+                                """.formatted(owner, firstApprover, secondApprover)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("SUBMITTED"))
+                .andExpect(jsonPath("$.approvalStages.length()").value(2))
+                .andExpect(jsonPath("$.approvalStages[0].stageOrder").value(1))
+                .andExpect(jsonPath("$.approvalStages[0].assignedApproverId").value(firstApprover))
+                .andExpect(jsonPath("$.approvalStages[0].status").value("PENDING"))
+                .andExpect(jsonPath("$.approvalStages[1].stageOrder").value(2))
+                .andExpect(jsonPath("$.approvalStages[1].assignedApproverId").value(secondApprover))
+                .andExpect(jsonPath("$.approvalStages[1].status").value("PENDING"));
+
+        // Outsider, owner, and a later-stage approver cannot act on the current stage.
+        mockMvc.perform(post("/api/expense-reports/{id}/approve", reportId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(actionBody(outsider, "Not my stage")))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/expense-reports/{id}/approve", reportId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(actionBody(owner, "Self approval")))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/expense-reports/{id}/approve", reportId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(actionBody(secondApprover, "Out of order")))
+                .andExpect(status().isForbidden());
+
+        // Reimbursement is only allowed after final approval.
+        mockMvc.perform(post("/api/expense-reports/{id}/reimburse", reportId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(actionBody(finance, "Too early")))
+                .andExpect(status().isConflict());
+
+        // First stage approval keeps the report SUBMITTED.
+        mockMvc.perform(post("/api/expense-reports/{id}/approve", reportId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(actionBody(firstApprover, "Stage 1 ok")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("SUBMITTED"))
+                .andExpect(jsonPath("$.decidedBy").doesNotExist())
+                .andExpect(jsonPath("$.decidedAt").doesNotExist())
+                .andExpect(jsonPath("$.approvalStages[0].status").value("APPROVED"))
+                .andExpect(jsonPath("$.approvalStages[0].actedBy").value(firstApprover))
+                .andExpect(jsonPath("$.approvalStages[0].actedAt").exists())
+                .andExpect(jsonPath("$.approvalStages[0].comment").value("Stage 1 ok"))
+                .andExpect(jsonPath("$.approvalStages[1].status").value("PENDING"));
+
+        // Second stage approval completes the chain.
+        mockMvc.perform(post("/api/expense-reports/{id}/approve", reportId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(actionBody(secondApprover, "Final ok")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("APPROVED"))
+                .andExpect(jsonPath("$.decidedBy").value(secondApprover))
+                .andExpect(jsonPath("$.decidedAt").exists())
+                .andExpect(jsonPath("$.decisionComment").value("Final ok"))
+                .andExpect(jsonPath("$.approvalStages[0].status").value("APPROVED"))
+                .andExpect(jsonPath("$.approvalStages[1].status").value("APPROVED"))
+                .andExpect(jsonPath("$.approvalStages[1].actedBy").value(secondApprover));
+
+        mockMvc.perform(get("/api/expense-reports/{id}/history", reportId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(3))
+                .andExpect(jsonPath("$[0].action").value("SUBMITTED"))
+                .andExpect(jsonPath("$[0].stageOrder").doesNotExist())
+                .andExpect(jsonPath("$[1].action").value("APPROVED"))
+                .andExpect(jsonPath("$[1].stageOrder").value(1))
+                .andExpect(jsonPath("$[1].fromStatus").value("SUBMITTED"))
+                .andExpect(jsonPath("$[1].toStatus").value("SUBMITTED"))
+                .andExpect(jsonPath("$[1].actorId").value(firstApprover))
+                .andExpect(jsonPath("$[1].onBehalfOf").doesNotExist())
+                .andExpect(jsonPath("$[2].action").value("APPROVED"))
+                .andExpect(jsonPath("$[2].stageOrder").value(2))
+                .andExpect(jsonPath("$[2].toStatus").value("APPROVED"))
+                .andExpect(jsonPath("$[2].actorId").value(secondApprover));
+
+        mockMvc.perform(post("/api/expense-reports/{id}/reimburse", reportId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(actionBody(finance, "Bank transfer")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("REIMBURSED"));
+    }
+
+    @Test
+    void submitRejectsOwnerDuplicateAndUnknownApprovers() throws Exception {
+        String owner = createEmployee("SVO");
+        String approver = createEmployee("SVA");
+        String reportId = createReport(owner, "Invalid approver report");
+        addItem(reportId, "MEALS", "Coffee", "10.00");
+
+        mockMvc.perform(post("/api/expense-reports/{id}/submit", reportId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"actorId": "%s", "approverIds": ["%s"]}
+                                """.formatted(owner, owner)))
+                .andExpect(status().isUnprocessableEntity());
+
+        mockMvc.perform(post("/api/expense-reports/{id}/submit", reportId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"actorId": "%s", "approverIds": ["%s", "%s"]}
+                                """.formatted(owner, approver, approver)))
+                .andExpect(status().isUnprocessableEntity());
+
+        mockMvc.perform(post("/api/expense-reports/{id}/submit", reportId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"actorId": "%s", "approverIds": ["%s", "%s"]}
+                                """.formatted(owner, approver, UUID.randomUUID())))
+                .andExpect(status().isNotFound());
+
+        mockMvc.perform(get("/api/expense-reports/{id}", reportId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("DRAFT"))
+                .andExpect(jsonPath("$.approvalStages.length()").value(0));
+    }
+
+    @Test
+    void rejectionAtIntermediateStageAndResubmissionResetsChain() throws Exception {
+        String owner = createEmployee("RSO");
+        String firstApprover = createEmployee("RSA");
+        String secondApprover = createEmployee("RSB");
+        String reportId = createReport(owner, "Intermediate rejection report");
+        String itemId = addItem(reportId, "LODGING", "Hotel", "150.00");
+
+        mockMvc.perform(post("/api/expense-reports/{id}/submit", reportId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"actorId": "%s", "approverIds": ["%s", "%s"]}
+                                """.formatted(owner, firstApprover, secondApprover)))
+                .andExpect(status().isOk());
+
+        // Later-stage approver cannot reject the current stage.
+        mockMvc.perform(post("/api/expense-reports/{id}/reject", reportId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(actionBody(secondApprover, "Not my stage")))
+                .andExpect(status().isForbidden());
+
+        // Comment is still required.
+        mockMvc.perform(post("/api/expense-reports/{id}/reject", reportId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(actionBody(firstApprover, "   ")))
+                .andExpect(status().isUnprocessableEntity());
+
+        mockMvc.perform(post("/api/expense-reports/{id}/reject", reportId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(actionBody(firstApprover, "Receipt missing")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("REJECTED"))
+                .andExpect(jsonPath("$.decidedBy").value(firstApprover))
+                .andExpect(jsonPath("$.decisionComment").value("Receipt missing"))
+                .andExpect(jsonPath("$.approvalStages[0].status").value("REJECTED"))
+                .andExpect(jsonPath("$.approvalStages[0].actedBy").value(firstApprover))
+                .andExpect(jsonPath("$.approvalStages[0].comment").value("Receipt missing"))
+                .andExpect(jsonPath("$.approvalStages[1].status").value("PENDING"));
+
+        mockMvc.perform(get("/api/expense-reports/{id}/history", reportId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[1].action").value("REJECTED"))
+                .andExpect(jsonPath("$[1].stageOrder").value(1))
+                .andExpect(jsonPath("$[1].fromStatus").value("SUBMITTED"))
+                .andExpect(jsonPath("$[1].toStatus").value("REJECTED"));
+
+        // Fix the item and resubmit with a new chain.
+        mockMvc.perform(put("/api/expense-reports/{id}/items/{itemId}", reportId, itemId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "category": "LODGING",
+                                  "description": "Hotel - with receipt",
+                                  "amount": 150.00,
+                                  "expenseDate": "2026-12-15",
+                                  "receiptReference": "RCPT-2"
+                                }
+                                """))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/expense-reports/{id}/submit", reportId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"actorId": "%s", "comment": "Fixed", "approverIds": ["%s"]}
+                                """.formatted(owner, secondApprover)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("SUBMITTED"))
+                .andExpect(jsonPath("$.decidedBy").doesNotExist())
+                .andExpect(jsonPath("$.decidedAt").doesNotExist())
+                .andExpect(jsonPath("$.decisionComment").doesNotExist())
+                .andExpect(jsonPath("$.approvalStages.length()").value(1))
+                .andExpect(jsonPath("$.approvalStages[0].stageOrder").value(1))
+                .andExpect(jsonPath("$.approvalStages[0].assignedApproverId").value(secondApprover))
+                .andExpect(jsonPath("$.approvalStages[0].status").value("PENDING"));
+
+        mockMvc.perform(post("/api/expense-reports/{id}/approve", reportId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(actionBody(secondApprover, "Looks good now")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("APPROVED"))
+                .andExpect(jsonPath("$.decidedBy").value(secondApprover));
+    }
+
+    @Test
+    void submitWithoutApproverIdsKeepsLegacyUnassignedStage() throws Exception {
+        String owner = createEmployee("LGO");
+        String approver = createEmployee("LGA");
+        String reportId = createReport(owner, "Legacy single stage report");
+        addItem(reportId, "SUPPLIES", "Paper", "20.00");
+
+        mockMvc.perform(post("/api/expense-reports/{id}/submit", reportId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(actionBody(owner, null)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("SUBMITTED"))
+                .andExpect(jsonPath("$.approvalStages.length()").value(1))
+                .andExpect(jsonPath("$.approvalStages[0].stageOrder").value(1))
+                .andExpect(jsonPath("$.approvalStages[0].assignedApproverId").doesNotExist())
+                .andExpect(jsonPath("$.approvalStages[0].status").value("PENDING"));
+
+        mockMvc.perform(post("/api/expense-reports/{id}/approve", reportId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(actionBody(approver, "Approved")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("APPROVED"))
+                .andExpect(jsonPath("$.decidedBy").value(approver))
+                .andExpect(jsonPath("$.approvalStages[0].status").value("APPROVED"))
+                .andExpect(jsonPath("$.approvalStages[0].actedBy").value(approver))
+                .andExpect(jsonPath("$.approvalStages[0].onBehalfOf").doesNotExist());
+    }
 }

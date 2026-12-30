@@ -5,6 +5,7 @@ import com.example.expense.dto.ExpenseItemRequest;
 import com.example.expense.dto.ExpenseItemResponse;
 import com.example.expense.dto.ExpenseReportResponse;
 import com.example.expense.dto.ReportHistoryResponse;
+import com.example.expense.dto.SubmitExpenseReportRequest;
 import com.example.expense.dto.UpdateExpenseReportRequest;
 import com.example.expense.dto.WorkflowActionRequest;
 import com.example.expense.entity.ExpenseStatus;
@@ -85,7 +86,7 @@ public class ExpenseReportController {
 
     @PostMapping("/{id}/submit")
     public ExpenseReportResponse submit(@PathVariable UUID id,
-                                        @Valid @RequestBody WorkflowActionRequest request) {
+                                        @Valid @RequestBody SubmitExpenseReportRequest request) {
         return expenseReportService.submit(id, request);
     }
 

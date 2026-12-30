@@ -15,6 +15,7 @@ public record ExpenseReportResponse(
         ExpenseStatus status,
         List<ExpenseItemResponse> items,
         BigDecimal totalAmount,
+        List<ApprovalStageResponse> approvalStages,
         Instant submittedAt,
         UUID decidedBy,
         Instant decidedAt,
@@ -31,6 +32,9 @@ public record ExpenseReportResponse(
         BigDecimal totalAmount = items.stream()
                 .map(ExpenseItemResponse::amount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
+        List<ApprovalStageResponse> approvalStages = report.getApprovalStages().stream()
+                .map(ApprovalStageResponse::from)
+                .toList();
         return new ExpenseReportResponse(
                 report.getId(),
                 report.getEmployeeId(),
@@ -38,6 +42,7 @@ public record ExpenseReportResponse(
                 report.getStatus(),
                 items,
                 totalAmount,
+                approvalStages,
                 report.getSubmittedAt(),
                 report.getDecidedBy(),
                 report.getDecidedAt(),
