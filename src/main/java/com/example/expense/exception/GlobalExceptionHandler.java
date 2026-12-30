@@ -22,7 +22,7 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler({DuplicateEmployeeException.class, InvalidStateTransitionException.class,
-            DataIntegrityViolationException.class})
+            OverlappingBudgetException.class, DataIntegrityViolationException.class})
     public ResponseEntity<ErrorResponse> handleConflict(Exception ex) {
         String message = ex instanceof DataIntegrityViolationException
                 ? "Request conflicts with existing data"
