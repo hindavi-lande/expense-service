@@ -33,15 +33,18 @@ public class ExpenseReportService {
     private final ExpenseItemRepository expenseItemRepository;
     private final EmployeeRepository employeeRepository;
     private final ExpensePolicy expensePolicy;
+    private final DepartmentBudgetGuardrail departmentBudgetGuardrail;
 
     public ExpenseReportService(ExpenseReportRepository expenseReportRepository,
                                 ExpenseItemRepository expenseItemRepository,
                                 EmployeeRepository employeeRepository,
-                                ExpensePolicy expensePolicy) {
+                                ExpensePolicy expensePolicy,
+                                DepartmentBudgetGuardrail departmentBudgetGuardrail) {
         this.expenseReportRepository = expenseReportRepository;
         this.expenseItemRepository = expenseItemRepository;
         this.employeeRepository = employeeRepository;
         this.expensePolicy = expensePolicy;
+        this.departmentBudgetGuardrail = departmentBudgetGuardrail;
     }
 
     @Transactional
@@ -95,6 +98,8 @@ public class ExpenseReportService {
         ExpenseReport report = getReport(reportId);
         requireEditable(report, "add items to");
         expensePolicy.validateItem(request.category(), request.amount());
+        departmentBudgetGuardrail.validateProjectedSpend(
+                report.getEmployeeId(), report, request.expenseDate(), request.amount(), null);
         ExpenseItem item = new ExpenseItem(
                 request.category(),
                 request.description(),
@@ -113,6 +118,8 @@ public class ExpenseReportService {
         requireEditable(report, "update items on");
         expensePolicy.validateItem(request.category(), request.amount());
         ExpenseItem item = getItem(report, itemId);
+        departmentBudgetGuardrail.validateProjectedSpend(
+                report.getEmployeeId(), report, request.expenseDate(), request.amount(), itemId);
         item.setCategory(request.category());
         item.setDescription(request.description());
         item.setAmount(request.amount());
@@ -145,6 +152,10 @@ public class ExpenseReportService {
         }
         for (ExpenseItem item : report.getItems()) {
             expensePolicy.validateItem(item.getCategory(), item.getAmount());
+        }
+        for (ExpenseItem item : report.getItems()) {
+            departmentBudgetGuardrail.validateProjectedSpend(
+                    report.getEmployeeId(), report, item.getExpenseDate(), item.getAmount(), item.getId());
         }
         ExpenseStatus previous = report.getStatus();
         report.setStatus(ExpenseStatus.SUBMITTED);
