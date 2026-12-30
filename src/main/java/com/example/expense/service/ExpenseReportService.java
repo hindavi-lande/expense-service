@@ -19,6 +19,7 @@ import com.example.expense.exception.ResourceNotFoundException;
 import com.example.expense.repository.EmployeeRepository;
 import com.example.expense.repository.ExpenseItemRepository;
 import com.example.expense.repository.ExpenseReportRepository;
+import com.example.expense.repository.PayoutBatchItemRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -32,15 +33,18 @@ public class ExpenseReportService {
     private final ExpenseReportRepository expenseReportRepository;
     private final ExpenseItemRepository expenseItemRepository;
     private final EmployeeRepository employeeRepository;
+    private final PayoutBatchItemRepository payoutBatchItemRepository;
     private final ExpensePolicy expensePolicy;
 
     public ExpenseReportService(ExpenseReportRepository expenseReportRepository,
                                 ExpenseItemRepository expenseItemRepository,
                                 EmployeeRepository employeeRepository,
+                                PayoutBatchItemRepository payoutBatchItemRepository,
                                 ExpensePolicy expensePolicy) {
         this.expenseReportRepository = expenseReportRepository;
         this.expenseItemRepository = expenseItemRepository;
         this.employeeRepository = employeeRepository;
+        this.payoutBatchItemRepository = payoutBatchItemRepository;
         this.expensePolicy = expensePolicy;
     }
 
@@ -200,6 +204,10 @@ public class ExpenseReportService {
         ExpenseReport report = getReport(id);
         if (report.getStatus() != ExpenseStatus.APPROVED) {
             throw new InvalidStateTransitionException("reimburse", report.getStatus());
+        }
+        if (payoutBatchItemRepository.existsByReportId(id)) {
+            throw new InvalidStateTransitionException(
+                    "Cannot reimburse an expense report that belongs to a payout batch");
         }
         requireDistinctActor(report, request.actorId(), "reimburse");
         ExpenseStatus previous = report.getStatus();
